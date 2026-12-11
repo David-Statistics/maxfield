@@ -25,6 +25,7 @@ Original concept by jpeterbaker
 January 2020 - A complete re-write of original Ingress Maxfield.
 """
 
+import csv
 import time
 
 from .plan import Plan
@@ -32,10 +33,60 @@ from .results import Results
 
 __version__ = '4.0'
 
+def _has_duplicate_coords(portals, lon, lat, line):
+    """Return True and log if (lon, lat) already exists in portals."""
+    for p in portals:
+        if lon == p['lon'] and lat == p['lat']:
+            print("Portal list contains a duplicate URL. Skipping this duplicate line:")
+            print(line)
+            return True
+    return False
+
+
+def _read_csv_portal_file(lines):
+    """Parse CSV portal rows with header columns like guid,title,lat,lng."""
+    data_lines = [
+        line for line in lines
+        if line.strip() and not line.lstrip().startswith('#')
+    ]
+    reader = csv.DictReader(data_lines)
+    portals = []
+    for row_num, raw_row in enumerate(reader, start=2):
+        row = {
+            k.strip().lower(): (v.strip() if v is not None else '')
+            for k, v in raw_row.items()
+            if k is not None
+        }
+        name = next(
+            (row[col] for col in ('title', 'name', 'guid') if row.get(col)),
+            ''
+        )
+        if not name:
+            raise ValueError(
+                "CSV row {0} is missing a portal title, name, or guid.".
+                format(row_num))
+        lon_key = 'lng' if 'lng' in row else 'lon'
+        if not row.get('lat') or not row.get(lon_key):
+            raise ValueError(
+                "Portal {0} is missing lat/{1} coordinates.".
+                format(name, lon_key))
+        lat = float(row['lat'])
+        lon = float(row[lon_key])
+        keys_val = row.get('keys', '')
+        keys = int(keys_val) if keys_val else 0
+        sbul_val = row.get('sbul', '')
+        sbul = sbul_val.lower() in ('sbul', 'true', '1', 'yes', 'y') if sbul_val else False
+        if _has_duplicate_coords(portals, lon, lat, raw_row):
+            continue
+        portals.append({'name': name, 'lon': lon, 'lat': lat,
+                        'keys': keys, 'sbul': sbul})
+    return portals
+
+
 def read_portal_file(filename):
     """
-    Read a formatted portal file and return a list of portal
-    coordinates
+    Read a formatted portal file (semicolon-delimited or CSV) and return
+    a list of portal coordinates
 
     Inputs:
       filename :: string
@@ -50,114 +101,116 @@ def read_portal_file(filename):
         'keys' the number of keys in hand for this portal
         'sbul' True if portal has SBUL
     """
+    with open(filename, 'r', encoding='utf-8-sig', newline='') as fin:
+        lines = fin.readlines()
+    first_data_line = next(
+        (line for line in lines if line.strip() and not line.lstrip().startswith('#')),
+        None
+    )
+    if first_data_line is not None:
+        headers = [h.strip().lower() for h in next(csv.reader([first_data_line]))]
+        if 'lat' in headers and ('lng' in headers or 'lon' in headers):
+            return _read_csv_portal_file(lines)
     #
     # Loop over lines in portal file, determine portal coordinates
     # and other properties
     #
     portals = []
-    with open(filename, 'r') as fin:
-        for line in fin:
-            #
-            # Skip commented/empty lines, remove comments and newline
-            #
-            line = line.strip()
-            if not line:
+    for line in lines:
+        #
+        # Skip commented/empty lines, remove comments and newline
+        #
+        line = line.strip()
+        if not line:
+            continue
+        if line[0] == '#':
+            continue
+        line = line.split('#')[0]
+        line = line.strip()
+        #
+        # Split line on delimiter
+        # parts[0] is always portal name
+        # remaining parts are Intel URL, number of keys, and/or
+        # SBUL
+        #
+        parts = line.split(';')
+        name = parts[0]
+        lon = None
+        lat = None
+        keys = 0
+        sbul = False
+        for part in parts[1:]:
+            part = part.strip()
+            if not part:
+                # skip empty
                 continue
-            if line[0] == '#':
+            if part == 'undefined':
+                # skip undefined
                 continue
-            line = line.split('#')[0]
-            line = line.strip()
-            #
-            # Split line on delimiter
-            # parts[0] is always portal name
-            # remaining parts are Intel URL, number of keys, and/or
-            # SBUL
-            #
-            parts = line.split(';')
-            name = parts[0]
-            lon = None
-            lat = None
-            keys = 0
-            sbul = False
-            for part in parts[1:]:
-                part = part.strip()
-                if not part:
-                    # skip empty
-                    continue
-                if part == 'undefined':
-                    # skip undefined
-                    continue
-                if 'pll' in part:
-                    if lon is not None:
-                        raise ValueError(
-                            "Portal {0} has multiple Intel URLs.".
-                            format(name))
-                    #
-                    # Get coords from formated URL
-                    #
-                    coord_parts = part.split('pll=')
-                    if len(coord_parts) != 2:
-                        raise ValueError(
-                            "Portal {0} incorrect Intel URL. Did you "
-                            "select a portal before clicking the link button?".format(name))
-                    lat, lon = coord_parts[1].split(',')
-                    lat = float(lat)
-                    lon = float(lon)
-                    continue
-                #
-                # See if this is number of keys
-                #
-                try:
-                    try_keys = int(part.strip())
-                    if keys > 0:
-                        raise ValueError(
-                            "Portal {0} has multiple key entries".
-                            format(name))
-                    keys = try_keys
-                    continue
-                except ValueError:
-                    # not keys
-                    pass
-                #
-                # See if this is SBUL
-                #
-                try_sbul = part.strip().lower() == 'sbul'
-                if try_sbul and sbul:
+            if 'pll' in part:
+                if lon is not None:
                     raise ValueError(
-                        "Portal {0} has multiple SBUL entries".
+                        "Portal {0} has multiple Intel URLs.".
                         format(name))
-                if try_sbul:
-                    sbul = try_sbul
-                    continue
                 #
-                # If we get here, something is wrong!
+                # Get coords from formated URL
                 #
-                raise ValueError(
-                    "Portal {0} is improperly formatted. Unknown property: {1}".format(name, part))
-            #
-            # Check that longitude and latitude were obtained
-            #
-            if lon is None or lat is None:
-                raise ValueError(
-                    "Portal {0} is missing Intel URL. Did you remove all semi-colons and pound (hashtag) symbols from the portal name?".format(name))
-            #
-            # Check that longitude and latitude don't match a portal
-            # already
-            #
-            skip_line = False
-            for p in portals:
-                if lon == p['lon'] and lat == p['lat']:
-                    print("Portal list contains a duplicate URL. Skipping this duplicate line:")
-                    print(line)
-                    skip_line = True
-                    break
-            if skip_line:
+                coord_parts = part.split('pll=')
+                if len(coord_parts) != 2:
+                    raise ValueError(
+                        "Portal {0} incorrect Intel URL. Did you "
+                        "select a portal before clicking the link button?".format(name))
+                lat, lon = coord_parts[1].split(',')
+                lat = float(lat)
+                lon = float(lon)
                 continue
             #
-            # Populate portal dict and append
+            # See if this is number of keys
             #
-            portals.append({'name':name, 'lon':lon, 'lat':lat,
-                            'keys': keys, 'sbul': sbul})
+            try:
+                try_keys = int(part.strip())
+                if keys > 0:
+                    raise ValueError(
+                        "Portal {0} has multiple key entries".
+                        format(name))
+                keys = try_keys
+                continue
+            except ValueError:
+                # not keys
+                pass
+            #
+            # See if this is SBUL
+            #
+            try_sbul = part.strip().lower() == 'sbul'
+            if try_sbul and sbul:
+                raise ValueError(
+                    "Portal {0} has multiple SBUL entries".
+                    format(name))
+            if try_sbul:
+                sbul = try_sbul
+                continue
+            #
+            # If we get here, something is wrong!
+            #
+            raise ValueError(
+                "Portal {0} is improperly formatted. Unknown property: {1}".format(name, part))
+        #
+        # Check that longitude and latitude were obtained
+        #
+        if lon is None or lat is None:
+            raise ValueError(
+                "Portal {0} is missing Intel URL. Did you remove all semi-colons and pound (hashtag) symbols from the portal name?".format(name))
+        #
+        # Check that longitude and latitude don't match a portal
+        # already
+        #
+        if _has_duplicate_coords(portals, lon, lat, line):
+            continue
+        #
+        # Populate portal dict and append
+        #
+        portals.append({'name':name, 'lon':lon, 'lat':lat,
+                        'keys': keys, 'sbul': sbul})
     return portals
 
 def maxfield(filename, num_agents=1, num_field_iterations=1000,

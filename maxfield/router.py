@@ -96,7 +96,7 @@ def time_callback(origins_dists, count_cut_origins):
           time :: integer
             The walking time between the two portals (seconds)
             """
-        return origins_dists[from_node][to_node] / _WALKSPEED
+        return int(origins_dists[from_node][to_node] // _WALKSPEED)
 
     #
     # Pre-compute total time.
@@ -105,9 +105,9 @@ def time_callback(origins_dists, count_cut_origins):
     for from_node in range(len(origins_dists)):
         _total_time[from_node] = {}
         for to_node in range(len(origins_dists)):
-            _total_time[from_node][to_node] = \
-                (action_time(from_node) +
-                 travel_time(from_node, to_node))
+            _total_time[from_node][to_node] = int(
+                action_time(from_node) +
+                travel_time(from_node, to_node))
 
     def time_evaluator(manager, from_index, to_index):
         """

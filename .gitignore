@@ -5,3 +5,8 @@ tmp_*
 *.php
 *.pyc
 courtsquare/
+ops/
+.venv/
+maxfield.egg-info/
+0.26.0
+__pycache__/
