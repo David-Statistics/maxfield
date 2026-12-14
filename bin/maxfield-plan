@@ -85,6 +85,38 @@ if __name__ == "__main__":
         '--output_csv', action='store_true',
         help='Output machine-readable CSV files.')
     parser.add_argument(
+        '--no_html', dest='output_html', action='store_false',
+        help='Skip generating the self-contained HTML report (<op>_plan_report.html).')
+    parser.add_argument(
+        '--no_md', dest='output_md', action='store_false',
+        help='Skip generating the Markdown report (<op>_plan_report.md).')
+    parser.add_argument(
+        '--legacy_output', action='store_true',
+        help='Also generate legacy .txt files, .png maps, and plan_movie.gif.')
+    parser.add_argument(
+        '--title', dest='plan_name', type=str, default=None,
+        help='Custom title for the generated plan reports.')
+    parser.add_argument(
+        '--routing', choices=['osm', 'straight'], default='osm',
+        help=('Routing engine for travel distances and times '
+              '(osm uses OpenStreetMap OSRM with local cache and '
+              'falls back to straight-line if offline).'))
+    parser.add_argument(
+        '--travel_mode', choices=['walk', 'drive'], default='walk',
+        help=('Travel mode for OSM routing: walk prefers trails/footpaths; '
+              'drive uses roads and flags portals >40 m from a road.'))
+    parser.add_argument(
+        '--cache_file', type=str, default=None,
+        help='Path to persistent SQLite cache file for OSM routes.')
+    parser.add_argument(
+        '--no_route_geometry', dest='fetch_route_geometry',
+        action='store_false',
+        help='Skip fetching trail/road polylines for map visualization.')
+    parser.add_argument(
+        '--no_map_bg', dest='map_background',
+        action='store_const', const='none', default='osm',
+        help='Skip embedding an OpenStreetMap tile background in the HTML report.')
+    parser.add_argument(
         '-v', '--verbose', action='store_true',
         help='Print information along the way.')
 

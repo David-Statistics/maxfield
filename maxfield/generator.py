@@ -135,8 +135,9 @@ class Generator:
         # of links around. Do so until there is no further
         # improvement or we timeout.
         #
+        costs = getattr(self.plan, 'travel_costs', self.plan.portals_dists)
         num_tries = 0
-        while (reorder_links_depends(graph, self.plan.portals_dists)
+        while (reorder_links_depends(graph, costs)
                and num_tries < _N_REORDER_ATTEMPTS):
             #
             # Re-ordering may have altered fields and dependencies, so
@@ -158,9 +159,9 @@ class Generator:
         graph.num_fields = np.sum([len(graph.edges[link]['fields'])
                                    for link in graph.edges])
         #
-        # Get final walking length if this plan for one agent
+        # Get final travel cost if this plan for one agent
         #
-        graph.length = get_path_length(graph, self.plan.portals_dists)
+        graph.length = get_path_length(graph, costs)
         #
         # Save attributes to graph and return
         #

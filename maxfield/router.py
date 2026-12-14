@@ -42,7 +42,7 @@ _COMMTIME = 30
 # Seconds required to create a link
 _LINKTIME = 30
 
-def time_callback(origins_dists, count_cut_origins):
+def time_callback(origins_times, count_cut_origins):
     """
     Creates a callback to get total time between two portals. The
     total time between nodes A and B is action(A) + travel(A, B).
@@ -50,9 +50,10 @@ def time_callback(origins_dists, count_cut_origins):
     with functools.partial for some reason...
 
     Inputs:
-      origins_dists :: (M, M) array of integers
-        The distance (meters) between each unique origin portal.
-        Includes dummy depot portal at node 0.
+      origins_times :: (M, M) array of integers
+        The travel time (seconds) from each unique origin portal to
+        each other unique origin portal. Includes dummy depot portal
+        at node 0.
       count_cut_origins :: N-length list of integers
         The number of times this portal is used as an origin
         consequtively. Does not include dummy depot portal.
@@ -84,27 +85,27 @@ def time_callback(origins_dists, count_cut_origins):
 
     def travel_time(from_node, to_node):
         """
-        Determine the walking time between two portals.
+        Determine the travel time between two portals.
 
         Inputs:
-          from_index :: integer
+          from_node :: integer
             The first portal
-          to_index :: integer
+          to_node :: integer
             The second portal
 
         Returns: time
           time :: integer
-            The walking time between the two portals (seconds)
-            """
-        return int(origins_dists[from_node][to_node] // _WALKSPEED)
+            The travel time between the two portals (seconds)
+        """
+        return int(origins_times[from_node][to_node])
 
     #
     # Pre-compute total time.
     #
     _total_time = {}
-    for from_node in range(len(origins_dists)):
+    for from_node in range(len(origins_times)):
         _total_time[from_node] = {}
-        for to_node in range(len(origins_dists)):
+        for to_node in range(len(origins_times)):
             _total_time[from_node][to_node] = int(
                 action_time(from_node) +
                 travel_time(from_node, to_node))
@@ -136,7 +137,8 @@ class Router:
     the near-optimal agent assignments.
     """
     def __init__(self, graph, portals_dists, num_agents=1,
-                 max_route_solutions=100, max_route_runtime=60):
+                 max_route_solutions=100, max_route_runtime=60,
+                 travel_times=None):
         """
         Initialize a new Router object.
 
@@ -163,6 +165,10 @@ class Router:
         """
         self.graph = graph
         self.portals_dists = portals_dists
+        if travel_times is None:
+            self.travel_times = np.array(portals_dists // _WALKSPEED, dtype=int)
+        else:
+            self.travel_times = np.array(travel_times, dtype=int)
         self.num_agents = num_agents
         self.max_route_solutions = max_route_solutions
         self.max_route_runtime = max_route_runtime
@@ -205,10 +211,10 @@ class Router:
                     arrive = 0
                 else:
                     arrive = (depart +
-                              self.portals_dists[
+                              int(self.travel_times[
                                   self.ordered_links[i-1][0],
                                   self.ordered_links[i][0]
-                              ]//_WALKSPEED)
+                              ]))
                 depart = arrive + _LINKTIME
                 location = self.ordered_links[i][0]
                 link = self.ordered_links[i][1]
@@ -226,36 +232,33 @@ class Router:
             zip(*[(x, len(list(y))) for x, y in
                   itertools.groupby(self.ordered_origins)])
         #
-        # Create origins_dists matrix, which has the distances between
-        # each origin portal in the correct order.
+        # Create origins_times matrix, which has the travel times (seconds)
+        # between each origin portal in the correct order (directed: o1 -> o2).
         #
-        origins_dists = np.array([[self.portals_dists[o1][o2]
-                                   for o1 in ordered_cut_origins]
-                                  for o2 in ordered_cut_origins])
+        origins_times = np.array([[self.travel_times[o1, o2]
+                                   for o2 in ordered_cut_origins]
+                                  for o1 in ordered_cut_origins])
         #
         # Optimize the agent routes. This is a vehicle routing
         # problem, with the constraint that each portal must be
         # visited in order.
         #
         # Since our agents can start and end at any portal, we add a
-        # "dummy node" to the first row and column of origins_dists
-        # that has a distance 0 to every other portal. Too, we cast
-        # the distances between portals to an integer, which shouldn't
-        # cause any problems since most (all?) portals are separated
-        # by at least 1 meter.
+        # "dummy node" to the first row and column of origins_times
+        # that has a travel time 0 to every other portal.
         #
-        origins_dists = np.hstack(
-            (np.zeros((origins_dists.shape[0], 1)), origins_dists))
-        origins_dists = np.vstack(
-            (np.zeros(origins_dists.shape[1]), origins_dists))
-        origins_dists = np.array(origins_dists, dtype=int)
+        origins_times = np.hstack(
+            (np.zeros((origins_times.shape[0], 1)), origins_times))
+        origins_times = np.vstack(
+            (np.zeros(origins_times.shape[1]), origins_times))
+        origins_times = np.array(origins_times, dtype=int)
         #
         # Create the routing index manager
         # Set starting and ending locations to index 0 for the dummy
         # depot
         #
         manager = pywrapcp.RoutingIndexManager(
-            len(origins_dists), self.num_agents, 0)
+            len(origins_times), self.num_agents, 0)
         #
         # Create the routing model
         #
@@ -265,7 +268,7 @@ class Router:
         #
         time_callback_index = routing.RegisterTransitCallback(
             functools.partial(
-                time_callback(origins_dists, count_cut_origins),
+                time_callback(origins_times, count_cut_origins),
                 manager))
         #
         # Set the cost function to minimize total time
@@ -287,7 +290,7 @@ class Router:
         # be started until this one is finished. Otherwise, they can
         # be built at the same time.
         #
-        for i in range(1, len(origins_dists)-1):
+        for i in range(1, len(origins_times)-1):
             # N.B. node i corresponds to count_cut_origins[i-1] since
             # the later has no depot.
             this_index = manager.NodeToIndex(i)
@@ -347,7 +350,7 @@ class Router:
         # A naive initial solution is that agents alternate portals
         #
         naive_route = [
-            list(range(1, len(origins_dists)))[i::self.num_agents]
+            list(range(1, len(origins_times)))[i::self.num_agents]
             for i in range(self.num_agents)]
         naive_solution = \
             routing.ReadAssignmentFromRoutes(naive_route, True)

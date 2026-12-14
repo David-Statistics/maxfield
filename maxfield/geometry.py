@@ -151,3 +151,36 @@ def web_mercator_proj(LL):
     center_lat = 2.*np.arctan(np.exp(center_lat)) - np.pi/2.
     center_lat = np.rad2deg(center_lat)
     return np.column_stack((x, y)), zoom, [center_lon, center_lat]
+
+
+def web_mercator_project_points(lat_lon_points, center_lon, center_lat, zoom):
+    """
+    Project an iterable of (lat_deg, lon_deg) points into the same Web
+    Mercator coordinate frame returned by web_mercator_proj().
+
+    Inputs:
+      lat_lon_points :: (M, 2) array-like of (lat, lon) in degrees
+      center_lon :: scalar (degrees)
+      center_lat :: scalar (degrees)
+      zoom :: integer
+
+    Returns: xy
+      xy :: (M, 2) numpy array of (mer_x, mer_y)
+    """
+    pts = np.asarray(lat_lon_points, dtype=float)
+    if pts.size == 0:
+        return np.empty((0, 2), dtype=float)
+    lat_rad = np.deg2rad(pts[:, 0])
+    lon_rad = np.deg2rad(pts[:, 1])
+    c_lat_rad = np.deg2rad(float(center_lat))
+    c_lon_rad = np.deg2rad(float(center_lon))
+
+    scale = (256. / (2. * np.pi)) * (2. ** float(zoom))
+    px = scale * (lon_rad + np.pi)
+    py = scale * (np.pi - np.log(np.tan(np.pi / 4. + lat_rad / 2.)))
+    cx = scale * (c_lon_rad + np.pi)
+    cy = scale * (np.pi - np.log(np.tan(np.pi / 4. + c_lat_rad / 2.)))
+
+    mer_x = 320.0 + (px - cx)
+    mer_y = 320.0 - (py - cy)
+    return np.column_stack((mer_x, mer_y))

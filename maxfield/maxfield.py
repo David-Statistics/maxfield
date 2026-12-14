@@ -26,6 +26,7 @@ January 2020 - A complete re-write of original Ingress Maxfield.
 """
 
 import csv
+import os
 import time
 
 from .plan import Plan
@@ -218,7 +219,11 @@ def maxfield(filename, num_agents=1, num_field_iterations=1000,
              max_route_runtime=60,
              outdir='.', skip_plots=False, skip_step_plots=False,
              res_colors=False, google_api_key=None,
-             google_api_secret=None, output_csv=False, verbose=False):
+             google_api_secret=None, output_csv=False, verbose=False,
+             output_html=True, output_md=True, legacy_output=False,
+             plan_name=None, routing='osm', travel_mode='walk',
+             cache_file=None, fetch_route_geometry=True,
+             map_background='osm'):
     """
     Given a portal list file, determine the optimal linking and
     fielding strategy to maximize AP, minimize walking distance, and
@@ -282,7 +287,10 @@ def maxfield(filename, num_agents=1, num_field_iterations=1000,
     #
     # Initialize Plan
     #
-    plan = Plan(portals, num_agents=num_agents, verbose=verbose)
+    plan = Plan(portals, num_agents=num_agents, verbose=verbose,
+                routing=routing, travel_mode=travel_mode,
+                cache_file=cache_file,
+                fetch_route_geometry=fetch_route_geometry)
     #
     # Optimize Plan
     #
@@ -294,21 +302,39 @@ def maxfield(filename, num_agents=1, num_field_iterations=1000,
     plan.route_agents(max_route_solutions=max_route_solutions,
                       max_route_runtime=max_route_runtime)
     #
+    # Determine report title
+    #
+    if plan_name is None:
+        norm_out = os.path.normpath(outdir) if outdir else '.'
+        if norm_out not in ('.', ''):
+            plan_name = os.path.basename(os.path.abspath(norm_out))
+        else:
+            plan_name = os.path.splitext(os.path.basename(filename))[0]
+    #
     # Generate plan output files and plots
     #
     results = Results(plan, outdir=outdir, res_colors=res_colors,
                       google_api_key=google_api_key,
                       google_api_secret=google_api_secret,
-                      output_csv=output_csv,verbose=verbose)
-    results.key_prep()
-    results.ownership_prep()
-    results.agent_key_prep()
-    results.agent_assignments()
-    if not skip_plots:
-        results.portal_map()
-        results.link_map()
-        if not skip_step_plots:
-            results.step_plots()
+                      output_csv=output_csv, verbose=verbose,
+                      plan_name=plan_name,
+                      map_background=map_background)
+    if output_html:
+        results.html_report()
+    if output_md:
+        results.markdown_report()
+    if legacy_output:
+        results.key_prep()
+        results.ownership_prep()
+        results.agent_key_prep()
+        results.agent_assignments()
+        if not skip_plots:
+            results.portal_map()
+            results.link_map()
+            if not skip_step_plots:
+                results.step_plots()
+    elif output_csv:
+        results.csv_outputs()
     end_time = time.time()
     if verbose:
         print("Total maxfield runtime: {0:.1f} seconds".

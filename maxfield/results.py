@@ -26,6 +26,7 @@ August 2020 - A complete re-write of original Ingress Maxfield.
 """
 
 import os
+import re
 import hashlib
 import hmac
 import base64
@@ -40,6 +41,8 @@ from matplotlib import image
 from matplotlib.patches import Polygon
 import imageio
 from pygifsicle import optimize
+from .osm_routing import build_osm_map_background
+from .report import build_plan_data, render_html, render_markdown
 
 # AP gained for various actions
 _AP_PER_PORTAL = 1750 # assuming capture and full resonator deployment
@@ -52,7 +55,8 @@ class Results:
     """
     def __init__(self, plan, outdir='', res_colors=False,
                  google_api_key=None, google_api_secret=None,
-                 output_csv=False, verbose=False):
+                 output_csv=False, verbose=False, plan_name=None,
+                 map_background='osm'):
         """
         Initialize a new Planner object.
 
@@ -81,10 +85,16 @@ class Results:
         """
         self.plan = plan
         self.outdir = outdir
+        self.res_colors = res_colors
+        self.plan_name = plan_name
         self.google_api_key = google_api_key
         self.google_api_secret = google_api_secret
         self.output_csv = output_csv
         self.verbose = verbose
+        self.map_background = map_background
+        self.image_bytes = None
+        self.osm_map_bg = None
+        self._plan_data = None
         #
         # Get portal indicies sorted by portal name
         #
@@ -109,8 +119,8 @@ class Results:
         #
         # Make sure output directory exists
         #
-        if not os.path.exists(outdir):
-            os.mkdir(outdir)
+        if outdir:
+            os.makedirs(outdir, exist_ok=True)
         #
         # Set color scheme
         #
@@ -180,6 +190,7 @@ class Results:
             #
             try:
                 im_data = urllib.request.urlopen(url).read()
+                self.image_bytes = im_data
                 im_data = BytesIO(im_data)
                 self.image = image.imread(im_data)
             except urllib.error.URLError as err:
@@ -740,3 +751,95 @@ class Results:
         if self.verbose:
             print("GIF saved to {0}".format(fname))
             print()
+
+    def get_plan_data(self):
+        """Return cached JSON-serializable report data for this plan."""
+        if self._plan_data is None:
+            if (
+                self.image_bytes is None
+                and self.map_background == 'osm'
+                and self.osm_map_bg is None
+            ):
+                self.osm_map_bg = build_osm_map_background(
+                    self.plan.portals,
+                    route_geometries=getattr(self.plan, 'route_geometries', None),
+                    cache_file=getattr(self.plan, 'cache_file', None),
+                    verbose=self.verbose,
+                )
+            self._plan_data = build_plan_data(
+                self.plan,
+                plan_name=self.plan_name,
+                res_colors=self.res_colors,
+                google_map_png_bytes=self.image_bytes,
+                osm_map_bg=self.osm_map_bg,
+            )
+        return self._plan_data
+
+    def _report_prefix(self):
+        """Return a filename-safe op/folder prefix for HTML/Markdown reports."""
+        raw = self.plan_name
+        if not raw and self.outdir:
+            raw = os.path.basename(os.path.abspath(self.outdir))
+        if not raw:
+            return ''
+        cleaned = re.sub(r'[^A-Za-z0-9_-]+', '_', str(raw))
+        cleaned = re.sub(r'_+', '_', cleaned).strip('_-')
+        return cleaned
+
+    def html_report(self):
+        """Save self-contained HTML report to outdir/<op>_plan_report.html."""
+        if self.verbose:
+            print("Generating HTML report.")
+        prefix = self._report_prefix()
+        basename = '{0}_plan_report.html'.format(prefix) if prefix else 'plan_report.html'
+        fname = os.path.join(self.outdir, basename)
+        html = render_html(self.get_plan_data())
+        with open(fname, 'w', encoding='utf-8') as fout:
+            fout.write(html)
+        if self.verbose:
+            print("HTML report saved to: {0}".format(fname))
+
+    def markdown_report(self):
+        """Save Markdown report to outdir/<op>_plan_report.md."""
+        if self.verbose:
+            print("Generating Markdown report.")
+        prefix = self._report_prefix()
+        basename = '{0}_plan_report.md'.format(prefix) if prefix else 'plan_report.md'
+        fname = os.path.join(self.outdir, basename)
+        md = render_markdown(self.get_plan_data())
+        with open(fname, 'w', encoding='utf-8') as fout:
+            fout.write(md)
+        if self.verbose:
+            print("Markdown report saved to: {0}".format(fname))
+
+    def csv_outputs(self):
+        """Save CSV output files without generating legacy TXT/PNG/GIF files."""
+        data = self.get_plan_data()
+        fname_keys = os.path.join(self.outdir, 'key_preparation.csv')
+        with open(fname_keys, 'w', encoding='utf-8') as fout:
+            fout.write('KeysNeeded, KeysHave, KeysRemaining, PortalNum, PortalName\n')
+            for p in data['portals']:
+                fout.write('{0}, {1}, {2}, {3}, {4}\n'.format(
+                    p['keys_needed'], p['keys_have'], p['keys_remaining'],
+                    p['id'], p['name']))
+
+        fname_agent_keys = os.path.join(self.outdir, 'agent_key_preparation.csv')
+        with open(fname_agent_keys, 'w', encoding='utf-8') as fout:
+            fout.write('Agent, KeysNeeded, PortalNum, Portal Name\n')
+            for a in data['agents']:
+                for k in a['keys']:
+                    fout.write('{0}, {1}, {2}, {3}\n'.format(
+                        a['agent'] - 1, k['needed'], k['portal_id'], k['portal_name']))
+
+        fname_assign = os.path.join(self.outdir, 'agent_assignments.csv')
+        with open(fname_assign, 'w', encoding='utf-8') as fout:
+            fout.write('LinkNum, Agent, OriginNum, OriginName, DestinationNum, DestinationName\n')
+            for s in data['steps']:
+                fout.write('{0}, {1}, {2}, {3}, {4}, {5}\n'.format(
+                    s['link_num'], s['agent'], s['origin'], s['origin_name'],
+                    s['dest'], s['dest_name']))
+
+        if self.verbose:
+            print("CSV File saved to: {0}".format(fname_keys))
+            print("CSV File saved to: {0}".format(fname_agent_keys))
+            print("CSV File saved to: {0}".format(fname_assign))

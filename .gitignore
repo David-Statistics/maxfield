@@ -10,3 +10,4 @@ ops/
 maxfield.egg-info/
 0.26.0
 __pycache__/
+.maxfield_cache/

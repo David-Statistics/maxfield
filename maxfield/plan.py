@@ -32,6 +32,7 @@ import networkx as nx
 from scipy.spatial import ConvexHull
 from . import geometry
 from .generator import Generator, reset
+from .osm_routing import get_osm_travel_matrices, get_osm_leg_geometries
 from .router import Router
 
 # AP gained for various actions
@@ -44,7 +45,9 @@ class Plan:
     The Plan object handles the generation of the optimal fielding
     plan.
     """
-    def __init__(self, portals, num_agents=1, verbose=False):
+    def __init__(self, portals, num_agents=1, verbose=False,
+                 routing='osm', travel_mode='walk', cache_file=None,
+                 fetch_route_geometry=True):
         """
         Initialize a new Plan object.
 
@@ -86,6 +89,44 @@ class Plan:
             geometry.calc_spherical_distances(self.portals_ll)
         self.portals_dists = np.round(self.portals_dists)
         self.portals_dists = np.array(self.portals_dists, dtype=int)
+        #
+        # Routing matrices (defaults to straight-line; overridden if OSM succeeds)
+        #
+        self.routing_requested = routing
+        self.routing_used = 'straight'
+        self.travel_mode = travel_mode
+        self.cache_file = cache_file
+        self.fetch_route_geometry = fetch_route_geometry
+        self.travel_dists = self.portals_dists.copy()
+        self.travel_times = np.array(self.portals_dists, dtype=int)
+        self.travel_costs = self.travel_dists
+        self.portal_snap_dists = [None] * len(portals)
+        self.unreachable_pairs = set()
+        self.route_geometries = {}
+        self.routing_cache_stats = None
+        if routing == 'osm':
+            osm_res = get_osm_travel_matrices(
+                portals,
+                self.portals_dists,
+                travel_mode=travel_mode,
+                cache_file=cache_file,
+                verbose=verbose,
+            )
+            if osm_res['used_osm']:
+                self.routing_used = 'osm'
+                self.travel_dists = osm_res['travel_dists']
+                self.travel_times = osm_res['travel_times']
+                self.travel_costs = (
+                    self.travel_times if travel_mode == 'drive' else self.travel_dists
+                )
+                self.portal_snap_dists = osm_res['snap_dists']
+                self.unreachable_pairs = osm_res['unreachable_pairs']
+                self.routing_cache_stats = {
+                    'hits': osm_res['cache_hits'],
+                    'misses': osm_res['cache_misses'],
+                    'requests': osm_res['api_requests'],
+                    'cache_file': osm_res['cache_file'],
+                }
         #
         # Convert coordinates via gnonomic projection and web
         # mercator projection. Also get the ideal zoom level and
@@ -222,7 +263,8 @@ class Plan:
         router = Router(self.graph, self.portals_dists,
                         self.num_agents,
                         max_route_solutions=max_route_solutions,
-                        max_route_runtime=max_route_runtime)
+                        max_route_runtime=max_route_runtime,
+                        travel_times=self.travel_times)
         #
         # Optimize
         #
@@ -248,3 +290,29 @@ class Plan:
         # Save attributes
         #
         self.assignments = assignments
+        #
+        # Fetch/load route geometries for the solved movement legs
+        #
+        if self.routing_used == 'osm' and self.fetch_route_geometry and assignments:
+            indexed_ass = sorted(
+                enumerate(assignments),
+                key=lambda item: (int(item[1]['arrive']), item[0]),
+            )
+            agent_prev = {}
+            unique_legs = []
+            for _, ass in indexed_ass:
+                agent = int(ass['agent'])
+                loc = int(ass['location'])
+                prev = agent_prev.get(agent)
+                if prev is not None and prev != loc:
+                    unique_legs.append((prev, loc))
+                agent_prev[agent] = loc
+            if unique_legs:
+                geom_res = get_osm_leg_geometries(
+                    self.portals,
+                    unique_legs,
+                    travel_mode=self.travel_mode,
+                    cache_file=self.cache_file,
+                    verbose=self.verbose,
+                )
+                self.route_geometries = geom_res['geometries']
